@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/api_service.dart';
+import 'category_registration_screen.dart';
 import 'guest_invitation_screen.dart';
 import 'scanner_screen.dart';
 
@@ -38,9 +39,32 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     try {
-      final invitation = await context.read<ApiService>().getGuestByQrToken(
-        _tokenController.text,
-      );
+      final apiService = context.read<ApiService>();
+      final token = _tokenController.text.trim();
+      Map<String, dynamic> invitation;
+
+      try {
+        invitation = await apiService.getGuestByQrToken(token);
+      } on ApiException catch (error) {
+        if (error.statusCode != 404) {
+          rethrow;
+        }
+
+        final category = await apiService.getCategoryByToken(token);
+        if (!mounted) {
+          return;
+        }
+
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => CategoryRegistrationScreen(
+              categoryData: category,
+              categoryToken: token,
+            ),
+          ),
+        );
+        return;
+      }
 
       if (!mounted) {
         return;
@@ -48,7 +72,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => GuestInvitationScreen(data: invitation),
+          builder: (_) =>
+              GuestInvitationScreen(data: invitation, qrToken: token),
         ),
       );
     } on ApiException catch (error) {

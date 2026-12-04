@@ -5,7 +5,18 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.INTERNET" />
-
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="googlemaps" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+            <data android:host="www.google.com" />
+            <data android:pathPrefix="/maps/dir" />
+        </intent>
+    </queries>
     <application
         android:label="bigbitbyte_app"
         android:name="${applicationName}"
@@ -15,7 +26,7 @@
 
         <meta-data
             android:name="com.google.android.geo.API_KEY"
-            android:value="AIzaSyBcbb9uiw0zvVW--faxbuAJmkdc96cLYRc" />
+            android:value="AIzaSyAW9kn6EhJ_gaK33OttgzR31oQO6l6wtuY" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
