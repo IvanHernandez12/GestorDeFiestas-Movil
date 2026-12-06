@@ -64,11 +64,9 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
     final destinationPosition = _venuePosition;
     final coordinates =
         '${destinationPosition.latitude},${destinationPosition.longitude}';
-    final nativeUri = Uri.parse(
-      'googlemaps://?api=1&destination=$coordinates&travelmode=driving&dir_action=navigate',
-    );
+    final nativeUri = Uri.parse('google.navigation:q=$coordinates');
     final fallbackUri = Uri.parse(
-      'https://www.google.com/maps/dir/?api=1&destination=$coordinates',
+      'https://www.google.com/maps/dir/?api=1&destination=$coordinates&travelmode=driving',
     );
 
     var launched = false;
