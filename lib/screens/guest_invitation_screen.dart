@@ -2,28 +2,44 @@
  * @empresa Bigbitbyte
  * @autor Ivan Hernandez Hinojosa
  * @creado 24/noviembre/2026
- * @modificado 24/noviembre/2026
- * @descripción Muestra la invitación, el mapa del salón y el álbum del evento.
+ * @modificado 06/diciembre/2026
+ * @descripción Muestra la invitación, cámara del evento, mapa del salón y álbum del evento.
  */
 
+import 'dart:async';
+import 'dart:io';
+
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/guest_invitation_models.dart';
 import '../services/api_service.dart';
+import '../utils/image_compressor.dart';
+import '../widgets/event_album_section.dart';
+import '../widgets/event_photo_camera_section.dart';
 
 const _tolucaFallbackPosition = LatLng(19.2826, -99.6557);
+
+typedef PickCameraImageFn = Future<XFile?> Function();
 
 class GuestInvitationScreen extends StatefulWidget {
   const GuestInvitationScreen({
     required this.data,
     required this.qrToken,
+    this.imageCompressor,
+    this.pickCameraImage,
+    this.albumPhotoBuilder,
     super.key,
   });
 
   final Map<String, dynamic> data;
   final String qrToken;
+  final ImageCompressor? imageCompressor;
+  final PickCameraImageFn? pickCameraImage;
+  final AlbumPhotoWidgetBuilder? albumPhotoBuilder;
 
   @override
   State<GuestInvitationScreen> createState() => _GuestInvitationScreenState();
@@ -31,34 +47,296 @@ class GuestInvitationScreen extends StatefulWidget {
 
 class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
   int _selectedTabIndex = 0;
+
+  late GuestInvitationPass _pass;
   late String _invitationStatus;
   bool _isSubmittingResponse = false;
   String? _rsvpMessage;
   String? _rsvpError;
 
-  Map<String, dynamic> get _guest => _asMap(widget.data['guest']);
+  bool _isRefreshingPass = false;
 
-  Map<String, dynamic> get _event => _asMap(widget.data['event']);
+  Timer? _cooldownTimer;
+  int _cooldownRemaining = 0;
 
-  Map<String, dynamic> get _venue => _asMap(widget.data['venue']);
+  bool _isProcessingPhoto = false;
+  String? _processingPhotoStatus;
+  String? _photoFeedbackMessage;
+  String? _photoErrorMessage;
 
-  double? get _latitude => _asDouble(_venue['lat']);
+  List<EventPhotoItem> _albumPhotos = const <EventPhotoItem>[];
+  bool _isLoadingAlbum = false;
+  bool _hasLoadedAlbum = false;
+  String? _albumError;
 
-  double? get _longitude => _asDouble(_venue['lng']);
+  late final ImageCompressor _imageCompressor =
+      widget.imageCompressor ?? ImageCompressor();
+  late final ImagePicker _imagePicker = ImagePicker();
 
-  bool get _hasVenueCoordinates => _latitude != null && _longitude != null;
+  VenueSummary get _venue => _pass.venue;
+
+  LatLng get _venuePosition => _venue.hasCoordinates
+      ? LatLng(_venue.lat!, _venue.lng!)
+      : _tolucaFallbackPosition;
 
   @override
   void initState() {
     super.initState();
-    _invitationStatus =
-        (_guest['status'] ?? _guest['invitation_status'] ?? 'pending')
-            .toString();
+    _pass = GuestInvitationPass.fromJson(widget.data);
+    _invitationStatus = _pass.guest.status;
+    _syncCooldown(_pass.photoQuota?.cooldownRemainingSeconds ?? 0);
   }
 
-  LatLng get _venuePosition => _hasVenueCoordinates
-      ? LatLng(_latitude!, _longitude!)
-      : _tolucaFallbackPosition;
+  @override
+  void dispose() {
+    _cooldownTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncCooldown(int seconds) {
+    _cooldownTimer?.cancel();
+    final normalized = seconds < 0 ? 0 : seconds;
+    if (normalized == 0) {
+      if (_cooldownRemaining != 0 && mounted) {
+        setState(() => _cooldownRemaining = 0);
+      } else {
+        _cooldownRemaining = 0;
+      }
+      return;
+    }
+
+    if (mounted) {
+      setState(() => _cooldownRemaining = normalized);
+    } else {
+      _cooldownRemaining = normalized;
+    }
+
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+
+      if (_cooldownRemaining <= 1) {
+        timer.cancel();
+        setState(() => _cooldownRemaining = 0);
+      } else {
+        setState(() => _cooldownRemaining -= 1);
+      }
+    });
+  }
+
+  Future<void> _refreshPass({bool showFeedback = true}) async {
+    if (_isRefreshingPass) {
+      return;
+    }
+
+    setState(() => _isRefreshingPass = true);
+
+    try {
+      final updatedPass = await context.read<ApiService>().getGuestPass(
+        widget.qrToken,
+      );
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _pass = updatedPass;
+        _invitationStatus = updatedPass.guest.status;
+      });
+      _syncCooldown(updatedPass.photoQuota?.cooldownRemainingSeconds ?? 0);
+
+      if (updatedPass.event.phase.isAlbumPhase &&
+          updatedPass.canViewPhotos &&
+          _selectedTabIndex == 2 &&
+          !_hasLoadedAlbum) {
+        await _loadAlbum();
+      }
+    } on ApiException catch (error) {
+      if (mounted && showFeedback) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } on Exception {
+      if (mounted && showFeedback) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No fue posible actualizar el estado de tu pase.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshingPass = false);
+      }
+    }
+  }
+
+  Future<void> _captureAndUploadPhoto() async {
+    if (_isProcessingPhoto || _cooldownRemaining > 0) {
+      return;
+    }
+
+    final XFile? picked;
+    try {
+      picked = await (widget.pickCameraImage != null
+          ? widget.pickCameraImage!()
+          : _imagePicker.pickImage(source: ImageSource.camera));
+    } on Exception {
+      if (mounted) {
+        setState(() {
+          _photoErrorMessage = 'No se pudo abrir la cámara del dispositivo.';
+        });
+      }
+      return;
+    }
+
+    if (picked == null || !mounted) {
+      return;
+    }
+
+    setState(() {
+      _isProcessingPhoto = true;
+      _processingPhotoStatus = 'Comprimiendo foto...';
+      _photoFeedbackMessage = null;
+      _photoErrorMessage = null;
+    });
+
+    File? compressedFile;
+    try {
+      final apiService = context.read<ApiService>();
+      final originalFile = File(picked.path);
+      compressedFile = await _imageCompressor.compressForUpload(originalFile);
+      final compressedBytes = compressedFile.lengthSync();
+      if (!mounted) {
+        return;
+      }
+
+      final confirmed = await showPhotoPreviewDialog(
+        context: context,
+        imageFile: compressedFile,
+        fileSizeBytes: compressedBytes,
+      );
+      if (!confirmed || !mounted) {
+        return;
+      }
+
+      setState(() => _processingPhotoStatus = 'Subiendo foto...');
+      final result = await apiService.uploadGuestPhoto(
+        widget.qrToken,
+        compressedFile,
+      );
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        if (result.quota != null) {
+          _pass = _pass.copyWith(photoQuota: result.quota);
+        }
+        _photoFeedbackMessage = result.message;
+        _photoErrorMessage = null;
+      });
+
+      final nextCooldown =
+          result.quota?.cooldownRemainingSeconds ??
+          _pass.photoQuota?.cooldownSeconds ??
+          0;
+      _syncCooldown(nextCooldown);
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(result.message)));
+    } on ImageCompressionException catch (error) {
+      if (mounted) {
+        setState(() => _photoErrorMessage = error.message);
+      }
+    } on ApiException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _photoErrorMessage = error.message);
+
+      if (error.statusCode == 429) {
+        final retrySeconds =
+            error.retryAfterSeconds ?? _pass.photoQuota?.cooldownSeconds ?? 45;
+        _syncCooldown(retrySeconds);
+      } else if (error.statusCode == 403 || error.statusCode == 422) {
+        await _refreshPass(showFeedback: false);
+      }
+    } on Exception {
+      if (mounted) {
+        setState(() {
+          _photoErrorMessage =
+              'No fue posible subir la fotografía. Inténtalo de nuevo.';
+        });
+      }
+    } finally {
+      if (compressedFile != null && compressedFile.path != picked.path) {
+        try {
+          if (compressedFile.existsSync()) {
+            compressedFile.deleteSync();
+          }
+        } on Exception {
+          // Ignoramos errores al limpiar archivos temporales.
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _isProcessingPhoto = false;
+          _processingPhotoStatus = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadAlbum({bool force = false}) async {
+    if (_isLoadingAlbum || (_hasLoadedAlbum && !force)) {
+      return;
+    }
+    if (!_pass.event.phase.isAlbumPhase || !_pass.canViewPhotos) {
+      return;
+    }
+
+    setState(() {
+      _isLoadingAlbum = true;
+      _albumError = null;
+    });
+
+    try {
+      final photos = await context.read<ApiService>().fetchGuestAlbum(
+        widget.qrToken,
+      );
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _albumPhotos = photos;
+        _hasLoadedAlbum = true;
+      });
+    } on ApiException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _albumError = error.message);
+      if (error.statusCode == 403) {
+        await _refreshPass(showFeedback: false);
+      }
+    } on Exception {
+      if (mounted) {
+        setState(() {
+          _albumError = 'No fue posible cargar las fotografías del álbum.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingAlbum = false);
+      }
+    }
+  }
 
   Future<void> _launchGoogleMaps() async {
     final destinationPosition = _venuePosition;
@@ -118,14 +396,22 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
         return;
       }
 
+      final nextStatus = (guest['status'] ?? status).toString();
       setState(() {
-        _invitationStatus = (guest['status'] ?? status).toString();
+        _invitationStatus = nextStatus;
+        _pass = _pass.copyWith(
+          guest: _pass.guest.copyWith(
+            status: nextStatus,
+            invitationStatus: nextStatus,
+          ),
+        );
         _rsvpMessage = _invitationStatus == 'confirmed'
             ? 'Gracias por confirmar tu asistencia.'
             : 'Registramos que no podrás asistir.';
       });
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(_rsvpMessage!)));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_rsvpMessage!)));
     } on ApiException catch (error) {
       if (mounted) {
         setState(() => _rsvpError = error.message);
@@ -143,26 +429,46 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
     }
   }
 
+  void _openAlbumTab() {
+    setState(() => _selectedTabIndex = 2);
+    _loadAlbum();
+  }
+
   @override
   Widget build(BuildContext context) {
     final venuePosition = _venuePosition;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Mi invitación')),
+      appBar: AppBar(
+        title: const Text('Mi invitación'),
+        actions: [
+          IconButton(
+            tooltip: 'Actualizar estado',
+            onPressed: _isRefreshingPass ? null : () => _refreshPass(),
+            icon: _isRefreshingPass
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+          ),
+        ],
+      ),
       body: SafeArea(
-        child: IndexedStack(
-          index: _selectedTabIndex,
-          children: [
-            _buildInvitationTab(),
-            _buildDirectionsTab(venuePosition),
-            _buildAlbumTab(),
-          ],
-        ),
+        child: switch (_selectedTabIndex) {
+          0 => _buildInvitationTab(),
+          1 => _buildDirectionsTab(venuePosition),
+          _ => _buildAlbumTab(),
+        },
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedTabIndex,
         onDestinationSelected: (index) {
           setState(() => _selectedTabIndex = index);
+          if (index == 2) {
+            _loadAlbum();
+          }
         },
         destinations: const [
           NavigationDestination(
@@ -185,14 +491,27 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
     );
   }
 
+  Widget _buildCameraSection() {
+    return EventPhotoCameraSection(
+      checkedIn: _pass.checkedIn,
+      canUploadPhotos: _pass.canUploadPhotos,
+      photoQuota: _pass.photoQuota,
+      cooldownSecondsRemaining: _cooldownRemaining,
+      isRefreshingPass: _isRefreshingPass,
+      isProcessingPhoto: _isProcessingPhoto,
+      processingStatusText: _processingPhotoStatus,
+      feedbackMessage: _photoFeedbackMessage,
+      errorMessage: _photoErrorMessage,
+      onRefreshPass: () => _refreshPass(),
+      onCapturePhoto: _captureAndUploadPhoto,
+    );
+  }
+
   Widget _buildInvitationTab() {
-    final eventName = _event['name']?.toString() ?? 'Evento';
-    final venueName = _venue['name']?.toString() ?? 'Salón por confirmar';
-    final venueAddress = _venue['address']?.toString() ?? '';
-    final guestName = _guest['name']?.toString() ?? 'Invitado';
-    final guestCategory = _guest['category']?.toString();
-    final eventDate = _formatEventDate(_event['date']?.toString());
-    final rules = _event['rules']?.toString().trim() ?? '';
+    final event = _pass.event;
+    final guest = _pass.guest;
+    final reservation = _pass.reservation;
+    final eventDate = _formatEventDate(event.date);
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -216,7 +535,7 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
               ),
               const SizedBox(height: 10),
               Text(
-                eventName,
+                event.name,
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                   color: const Color(0xFF0F172A),
                   fontWeight: FontWeight.w800,
@@ -224,17 +543,17 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Hola, $guestName',
+                'Hola, ${guest.name}',
                 style: const TextStyle(
                   color: Color(0xFF334155),
                   fontSize: 18,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              if (guestCategory != null && guestCategory.isNotEmpty) ...[
+              if (guest.category != null && guest.category!.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
-                  guestCategory,
+                  guest.category!,
                   style: const TextStyle(color: Color(0xFF64748B)),
                 ),
               ],
@@ -242,6 +561,14 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
           ),
         ),
         const SizedBox(height: 16),
+        if (reservation != null && reservation.hasAssignment) ...[
+          _DetailCard(
+            icon: Icons.event_seat_outlined,
+            title: 'Lugar asignado',
+            value: _formatReservation(reservation),
+          ),
+          const SizedBox(height: 12),
+        ],
         _DetailCard(
           icon: Icons.calendar_month_outlined,
           title: 'Fecha',
@@ -250,10 +577,10 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
         const SizedBox(height: 12),
         _DetailCard(
           icon: Icons.location_on_outlined,
-          title: venueName,
-          value: venueAddress.isEmpty
+          title: _venue.name,
+          value: _venue.address.isEmpty
               ? 'Dirección no disponible'
-              : venueAddress,
+              : _venue.address,
         ),
         const SizedBox(height: 16),
         Card(
@@ -273,7 +600,9 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  rules.isEmpty ? 'No se especificó un reglamento.' : rules,
+                  event.rules.isEmpty
+                      ? 'No se especificó un reglamento.'
+                      : event.rules,
                   style: const TextStyle(color: Color(0xFF475569), height: 1.5),
                 ),
               ],
@@ -282,16 +611,180 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
         ),
         const SizedBox(height: 20),
         _buildRsvpControls(),
+        const SizedBox(height: 20),
+        _buildInvitationPhotoSummary(),
       ],
     );
   }
 
+  Widget _buildInvitationPhotoSummary() {
+    final phase = _pass.event.phase;
+
+    if (phase.isEventDay) {
+      return _buildCameraSection();
+    }
+
+    if (phase.isAlbumPhase) {
+      if (!_pass.checkedIn) {
+        return Card(
+          color: Colors.white,
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.lock_outline, color: Color(0xFF2563EB)),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Álbum del Evento',
+                        style: TextStyle(
+                          color: Color(0xFF0F172A),
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'El álbum solo está disponible para los invitados que asistieron y registraron su entrada en recepción.',
+                  style: TextStyle(color: Color(0xFF475569), height: 1.45),
+                ),
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  onPressed: _isRefreshingPass ? null : () => _refreshPass(),
+                  icon: const Icon(Icons.refresh),
+                  label: Text(
+                    _isRefreshingPass ? 'Actualizando...' : 'Actualizar estado',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      if (_pass.canViewPhotos) {
+        return Card(
+          color: Colors.white,
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Row(
+                  children: [
+                    Icon(
+                      Icons.photo_library_outlined,
+                      color: Color(0xFF2563EB),
+                    ),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Álbum del Evento',
+                        style: TextStyle(
+                          color: Color(0xFF0F172A),
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Ya puedes consultar las fotografías del evento.',
+                  style: TextStyle(color: Color(0xFF475569), height: 1.45),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: _openAlbumTab,
+                  icon: const Icon(Icons.photo_library),
+                  label: const Text('Ver Álbum del Evento'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF2563EB),
+                    minimumSize: const Size.fromHeight(50),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      return const Card(
+        color: Colors.white,
+        child: Padding(
+          padding: EdgeInsets.all(20),
+          child: Text(
+            'Este evento no cuenta con visualización de álbum de fotografías.',
+            style: TextStyle(color: Color(0xFF475569)),
+          ),
+        ),
+      );
+    }
+
+    if (phase == EventPhase.planning) {
+      return Card(
+        color: Colors.white,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Fotos del Evento',
+                style: TextStyle(
+                  color: Color(0xFF0F172A),
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'La cámara se habilitará el día del evento al registrar tu entrada.',
+                style: TextStyle(color: Color(0xFF475569), height: 1.45),
+              ),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                onPressed: _isRefreshingPass ? null : () => _refreshPass(),
+                icon: const Icon(Icons.refresh),
+                label: Text(
+                  _isRefreshingPass ? 'Actualizando...' : 'Actualizar estado',
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (phase == EventPhase.expired) {
+      return const Card(
+        color: Colors.white,
+        child: Padding(
+          padding: EdgeInsets.all(20),
+          child: Text(
+            'El periodo de 15 días del álbum de fotografías ha finalizado.',
+            style: TextStyle(color: Color(0xFF64748B)),
+          ),
+        ),
+      );
+    }
+
+    return const SizedBox.shrink();
+  }
+
   Widget _buildRsvpControls() {
     if (_invitationStatus == 'confirmed') {
-      return _RsvpBadge(
+      return const _RsvpBadge(
         label: 'Asistencia Confirmada',
-        color: const Color(0xFF15803D),
-        backgroundColor: const Color(0xFFDCFCE7),
+        color: Color(0xFF15803D),
+        backgroundColor: Color(0xFFDCFCE7),
         icon: Icons.check_circle,
       );
     }
@@ -376,9 +869,9 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
   }
 
   Widget _buildDirectionsTab(LatLng venuePosition) {
-    final venueName = _venue['name']?.toString() ?? 'Salón del evento';
-    final venueAddress = _venue['address']?.toString() ?? '';
-    final markers = _hasVenueCoordinates
+    final venueName = _venue.name;
+    final venueAddress = _venue.address;
+    final markers = _venue.hasCoordinates
         ? <Marker>{
             Marker(
               markerId: const MarkerId('event-venue'),
@@ -411,7 +904,7 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
                   style: const TextStyle(color: Color(0xFF64748B)),
                 ),
               ],
-              if (!_hasVenueCoordinates) ...[
+              if (!_venue.hasCoordinates) ...[
                 const SizedBox(height: 8),
                 const Text(
                   'El salón no incluye coordenadas; se muestra Toluca como referencia.',
@@ -426,7 +919,7 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
             mapId: '9cb338dac44e1caf2da4e3dd',
             initialCameraPosition: CameraPosition(
               target: venuePosition,
-              zoom: _hasVenueCoordinates ? 16 : 12,
+              zoom: _venue.hasCoordinates ? 16 : 12,
             ),
             markers: markers,
             myLocationButtonEnabled: false,
@@ -452,35 +945,21 @@ class _GuestInvitationScreenState extends State<GuestInvitationScreen> {
   }
 
   Widget _buildAlbumTab() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.photo_library_outlined,
-              color: Color(0xFF64748B),
-              size: 56,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              _event['name']?.toString() ?? 'Álbum del evento',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Color(0xFF0F172A),
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Aún no hay fotos en el álbum.',
-              style: TextStyle(color: Color(0xFF64748B)),
-            ),
-          ],
-        ),
-      ),
+    final apiService = context.read<ApiService>();
+
+    return EventAlbumSection(
+      pass: _pass,
+      photos: _albumPhotos,
+      isLoadingAlbum: _isLoadingAlbum,
+      albumError: _albumError,
+      isRefreshingPass: _isRefreshingPass,
+      resolvePhotoUrl: apiService.resolvePhotoUrl,
+      onRefreshAlbum: () => _loadAlbum(force: true),
+      onRefreshPass: () => _refreshPass(),
+      eventDayCameraSection: _pass.event.phase.isEventDay
+          ? _buildCameraSection()
+          : null,
+      photoBuilder: widget.albumPhotoBuilder,
     );
   }
 }
@@ -579,16 +1058,15 @@ Map<String, dynamic> _asMap(Object? value) {
   return value is Map<String, dynamic> ? value : <String, dynamic>{};
 }
 
-double? _asDouble(Object? value) {
-  if (value is num) {
-    return value.toDouble();
+String _formatReservation(ReservationSummary reservation) {
+  final parts = <String>[];
+  if (reservation.tableNumber != null) {
+    parts.add('Mesa ${reservation.tableNumber}');
   }
-
-  if (value is String) {
-    return double.tryParse(value);
+  if (reservation.seatNumber != null) {
+    parts.add('Asiento ${reservation.seatNumber}');
   }
-
-  return null;
+  return parts.join(' · ');
 }
 
 String _formatEventDate(String? rawDate) {

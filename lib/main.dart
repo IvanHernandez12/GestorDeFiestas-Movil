@@ -10,6 +10,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'services/api_service.dart';
+import 'services/organizer_api_service.dart';
+import 'services/organizer_session_service.dart';
 import 'screens/home_screen.dart';
 
 void main() {
@@ -19,6 +21,13 @@ void main() {
         Provider<ApiService>(
           create: (_) => ApiService(),
           dispose: (_, apiService) => apiService.dispose(),
+        ),
+        Provider<OrganizerSessionService>(
+          create: (_) => OrganizerSessionService(),
+        ),
+        Provider<OrganizerApiService>(
+          create: (_) => OrganizerApiService(),
+          dispose: (_, organizerApi) => organizerApi.dispose(),
         ),
       ],
       child: const MyApp(),

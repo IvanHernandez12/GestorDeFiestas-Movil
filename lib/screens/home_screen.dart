@@ -10,8 +10,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/api_service.dart';
+import '../services/organizer_session_service.dart';
 import 'category_registration_screen.dart';
 import 'guest_invitation_screen.dart';
+import 'organizer/organizer_events_screen.dart';
+import 'organizer/organizer_login_screen.dart';
 import 'scanner_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -24,6 +27,7 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final TextEditingController _tokenController = TextEditingController();
   bool _isLoading = false;
+  bool _isOpeningOrganizer = false;
   String? _errorMessage;
 
   @override
@@ -115,6 +119,34 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return value;
+  }
+
+  Future<void> _openOrganizerAccess() async {
+    if (_isOpeningOrganizer || _isLoading) {
+      return;
+    }
+
+    setState(() => _isOpeningOrganizer = true);
+    try {
+      final session = await context
+          .read<OrganizerSessionService>()
+          .loadSession();
+      if (!mounted) {
+        return;
+      }
+
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => session != null && session.token.isNotEmpty
+              ? OrganizerEventsScreen(session: session)
+              : const OrganizerLoginScreen(),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isOpeningOrganizer = false);
+      }
+    }
   }
 
   @override
@@ -234,6 +266,30 @@ class _HomeScreenState extends State<HomeScreen> {
                           style: const TextStyle(color: Color(0xFFB91C1C)),
                         ),
                       ],
+                      const SizedBox(height: 24),
+                      const Divider(),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: (_isLoading || _isOpeningOrganizer)
+                            ? null
+                            : _openOrganizerAccess,
+                        icon: _isOpeningOrganizer
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.admin_panel_settings_outlined),
+                        label: const Text('Soy Organizador / Administrador'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
