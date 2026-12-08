@@ -41,6 +41,7 @@ dependencies:
   mobile_scanner: ^7.5.0
   image_picker: ^1.2.4
   flutter_image_compress: ^2.5.1
+  qr_flutter: ^4.1.0
   shared_preferences: ^2.5.2
   url_launcher: ^6.3.3
 

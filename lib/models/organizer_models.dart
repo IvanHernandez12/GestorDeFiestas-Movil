@@ -37,14 +37,23 @@ class OrganizerUser {
     required this.name,
     required this.email,
     required this.role,
+    this.isActive = true,
+    this.provider,
+    this.venue,
   });
 
   factory OrganizerUser.fromJson(Map<String, dynamic> json) {
+    final providerMap = _asNullableMap(json['provider']);
+    final venueMap = _asNullableMap(json['venue']);
+
     return OrganizerUser(
       id: _asInt(json['id']) ?? 0,
-      name: json['name']?.toString() ?? 'Organizador',
+      name: json['name']?.toString() ?? 'Usuario',
       email: json['email']?.toString() ?? '',
-      role: json['role']?.toString() ?? 'organizer',
+      role: json['role']?.toString().trim() ?? 'organizer',
+      isActive: json['is_active'] == null ? true : _asBool(json['is_active']),
+      provider: providerMap != null ? Map<String, dynamic>.from(providerMap) : null,
+      venue: venueMap != null ? Map<String, dynamic>.from(venueMap) : null,
     );
   }
 
@@ -52,6 +61,15 @@ class OrganizerUser {
   final String name;
   final String email;
   final String role;
+  final bool isActive;
+  final Map<String, dynamic>? provider;
+  final Map<String, dynamic>? venue;
+
+  bool get isProvider => role == 'provider';
+
+  bool get isVenueOwner => role == 'venue_owner';
+
+  bool get isOrganizerOrAdmin => role == 'organizer' || role == 'superadmin';
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -59,6 +77,9 @@ class OrganizerUser {
       'name': name,
       'email': email,
       'role': role,
+      'is_active': isActive,
+      if (provider != null) 'provider': provider,
+      if (venue != null) 'venue': venue,
     };
   }
 }

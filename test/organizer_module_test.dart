@@ -349,11 +349,13 @@ void main() {
         );
 
         await tester.scrollUntilVisible(
-          find.text('Soy Organizador / Administrador'),
+          find.text('Iniciar sesión (Organizador / Proveedor / Salón)'),
           200,
           scrollable: find.byType(Scrollable).first,
         );
-        await tester.tap(find.text('Soy Organizador / Administrador'));
+        await tester.tap(
+          find.text('Iniciar sesión (Organizador / Proveedor / Salón)'),
+        );
         await tester.pumpAndSettle();
 
         expect(find.byType(OrganizerLoginScreen), findsOneWidget);
@@ -374,11 +376,13 @@ void main() {
         );
 
         await tester.scrollUntilVisible(
-          find.text('Soy Organizador / Administrador'),
+          find.text('Iniciar sesión (Organizador / Proveedor / Salón)'),
           200,
           scrollable: find.byType(Scrollable).first,
         );
-        await tester.tap(find.text('Soy Organizador / Administrador'));
+        await tester.tap(
+          find.text('Iniciar sesión (Organizador / Proveedor / Salón)'),
+        );
         await tester.pumpAndSettle();
 
         expect(find.byType(OrganizerEventsScreen), findsOneWidget);

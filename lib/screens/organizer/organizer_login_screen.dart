@@ -9,7 +9,7 @@ import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../services/organizer_api_service.dart';
 import '../../services/organizer_session_service.dart';
-import 'organizer_events_screen.dart';
+import '../auth/role_router.dart';
 
 class OrganizerLoginScreen extends StatefulWidget {
   const OrganizerLoginScreen({this.initialMessage, super.key});
@@ -61,7 +61,7 @@ class _OrganizerLoginScreenState extends State<OrganizerLoginScreen> {
 
       await Navigator.of(context).pushReplacement<void, void>(
         MaterialPageRoute<void>(
-          builder: (_) => OrganizerEventsScreen(session: session),
+          builder: (_) => buildScreenForSession(session),
         ),
       );
     } on ApiException catch (error) {
@@ -86,7 +86,7 @@ class _OrganizerLoginScreenState extends State<OrganizerLoginScreen> {
     const brandBlue = Color(0xFF3B82F6);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Acceso Organizador')),
+      appBar: AppBar(title: const Text('Acceso de cuenta')),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -113,14 +113,14 @@ class _OrganizerLoginScreenState extends State<OrganizerLoginScreen> {
                         ),
                         const SizedBox(height: 16),
                         Text(
-                          'Panel de Organizador',
+                          'Iniciar sesión',
                           textAlign: TextAlign.center,
                           style: Theme.of(context).textTheme.headlineSmall
                               ?.copyWith(fontWeight: FontWeight.bold),
                         ),
                         const SizedBox(height: 8),
                         const Text(
-                          'Inicia sesión para gestionar tus eventos, escanear entradas QR y revisar álbumes.',
+                          'Inicia sesión como Organizador, Proveedor o Dueño de Salón.',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: Color(0xFF64748B)),
                         ),

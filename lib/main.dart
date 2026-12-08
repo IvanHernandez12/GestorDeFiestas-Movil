@@ -12,6 +12,8 @@ import 'package:provider/provider.dart';
 import 'services/api_service.dart';
 import 'services/organizer_api_service.dart';
 import 'services/organizer_session_service.dart';
+import 'services/provider_api_service.dart';
+import 'services/venue_owner_api_service.dart';
 import 'screens/home_screen.dart';
 
 void main() {
@@ -28,6 +30,14 @@ void main() {
         Provider<OrganizerApiService>(
           create: (_) => OrganizerApiService(),
           dispose: (_, organizerApi) => organizerApi.dispose(),
+        ),
+        Provider<ProviderApiService>(
+          create: (_) => ProviderApiService(),
+          dispose: (_, providerApi) => providerApi.dispose(),
+        ),
+        Provider<VenueOwnerApiService>(
+          create: (_) => VenueOwnerApiService(),
+          dispose: (_, venueOwnerApi) => venueOwnerApi.dispose(),
         ),
       ],
       child: const MyApp(),

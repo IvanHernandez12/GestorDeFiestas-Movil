@@ -11,9 +11,9 @@ import 'package:provider/provider.dart';
 
 import '../services/api_service.dart';
 import '../services/organizer_session_service.dart';
+import 'auth/role_router.dart';
 import 'category_registration_screen.dart';
 import 'guest_invitation_screen.dart';
-import 'organizer/organizer_events_screen.dart';
 import 'organizer/organizer_login_screen.dart';
 import 'scanner_screen.dart';
 
@@ -138,7 +138,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => session != null && session.token.isNotEmpty
-              ? OrganizerEventsScreen(session: session)
+              ? buildScreenForSession(session)
               : const OrganizerLoginScreen(),
         ),
       );
@@ -282,7 +282,9 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               )
                             : const Icon(Icons.admin_panel_settings_outlined),
-                        label: const Text('Soy Organizador / Administrador'),
+                        label: const Text(
+                          'Iniciar sesión (Organizador / Proveedor / Salón)',
+                        ),
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size.fromHeight(48),
                           shape: RoundedRectangleBorder(
